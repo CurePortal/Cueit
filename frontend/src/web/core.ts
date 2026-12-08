@@ -170,7 +170,7 @@ function discover(paths: string[], _recursive: boolean): string[] {
     if (folders.has(p)) out.push(...folders.get(p)!);
     else if (files.has(p)) out.push(p);
   }
-  return out.filter(isAudio).filter((v, i, a) => a.indexOf(v) === i);
+  return out.filter((key) => isAudio(files.get(key)?.name ?? "")).filter((v, i, a) => a.indexOf(v) === i);
 }
 
 async function analyze(paths: string[], useDownbeats: boolean) {
