@@ -2,14 +2,14 @@
 //!
 //! Supported targets:
 //! * Rekordbox  -> `rekordbox.xml` (imports into Rekordbox 6/7 via the XML bridge)
+//! * Engine DJ  -> `cueit-engine-dj.xml` (via Engine DJ’s rekordbox XML importer)
 //! * Traktor    -> `collection.nml`
 //! * Mixxx      -> writes directly into `mixxxdb.sqlite` (with a backup)
 //! * Serato     -> writes ID3 `Serato Markers_` / `Serato Markers2` GEOB frames
 //! * JSON / CSV -> neutral interchange
 //!
-//! All exporters take a [`TrackData`]. This file currently implements the pure
-//! formats (JSON, CSV, Rekordbox, Traktor); Mixxx/Serato land with their
-//! database / ID3 dependencies in a later phase.
+//! All exporters take a [`TrackData`]. Mixxx and Serato additionally require
+//! the native database and ID3 features, respectively.
 
 use std::fmt::Write as _;
 use std::io;
@@ -45,7 +45,7 @@ fn rgb_to_int(color: &str) -> i64 {
 
 fn hex_to_rgb(color: &str) -> (u8, u8, u8) {
     let c = color.trim_start_matches('#');
-    let p = |i: usize| u8::from_str_radix(&c[i..i + 2], 16).unwrap_or(0);
+    let p = |i: usize| c.get(i..i + 2).and_then(|v| u8::from_str_radix(v, 16).ok()).unwrap_or(0);
     (p(0), p(2), p(4))
 }
 
@@ -179,40 +179,107 @@ pub fn export_csv(track: &TrackData, out_path: impl AsRef<Path>) -> io::Result<S
 // --------------------------------------------------------------------------- //
 
 pub fn rekordbox_string(tracks: &[TrackData]) -> String {
+    playlist_xml(tracks, &tracks.iter().map(|t| format!("file://localhost{}", t.path)).collect::<Vec<_>>(), false)
+}
+
+/// Engine DJ's documented rekordbox import, not a writer for its private SQLite database.
+pub fn export_engine_dj(tracks: &[TrackData], out_path: impl AsRef<Path>) -> io::Result<String> {
+    let urls = tracks.iter().map(|t| local_file_uri(&t.path)).collect::<io::Result<Vec<_>>>()?;
+    let path = out_path.as_ref();
+    std::fs::write(path, playlist_xml(tracks, &urls, true))?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
+fn local_file_uri(path: &str) -> io::Result<String> {
+    if path.is_empty() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Empty audio file path"));
+    }
+    let input = Path::new(path);
+    #[cfg(windows)]
+    if !input.is_absolute()
+        && (input.has_root() || matches!(input.components().next(), Some(std::path::Component::Prefix(_))))
+    {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Engine DJ export requires a fully qualified drive path"));
+    }
+    let abs = if input.is_absolute() {
+        input.to_owned()
+    } else {
+        std::env::current_dir()?.join(input)
+    };
+    if !abs.is_file() {
+        return Err(io::Error::new(io::ErrorKind::NotFound, format!("Audio file not found: {}", abs.display())));
+    }
+    let path = abs.to_str().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Audio path must be Unicode"))?;
+    #[cfg(windows)]
+    let path = path.replace('\\', "/");
+    // A drive-qualified Windows path needs a slash before the drive letter. This export
+    // supports local files only (no Windows network shares or device namespace paths).
+    if path.starts_with("//") {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Engine DJ export requires local-drive audio paths"));
+    }
+    let mut url = String::from("file://localhost");
+    if !path.starts_with('/') {
+        url.push('/');
+    }
+    for b in path.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'/' | b':' | b'-' | b'.' | b'_' | b'~') {
+            url.push(b as char);
+        } else {
+            let _ = write!(url, "%{b:02X}");
+        }
+    }
+    Ok(url)
+}
+
+fn playlist_xml(tracks: &[TrackData], urls: &[String], engine: bool) -> String {
     let mut x = String::new();
     x.push_str("<?xml version='1.0' encoding='UTF-8'?>\n");
     x.push_str("<DJ_PLAYLISTS Version=\"1.0.0\">\n");
     x.push_str("  <PRODUCT Name=\"CueIt\" Version=\"0.1\" Company=\"CueIt\" />\n");
     let _ = writeln!(x, "  <COLLECTION Entries=\"{}\">", tracks.len());
-    for (tid, t) in tracks.iter().enumerate() {
+    for (tid, (t, url)) in tracks.iter().zip(urls).enumerate() {
+        let tonality = if engine {
+            let a = &t.analysis;
+            match a.scale.as_str() {
+                "minor" => format!("{}m", a.key),
+                "major" => a.key.clone(),
+                _ => key_display(t),
+            }
+        } else {
+            key_display(t)
+        };
         let _ = writeln!(
             x,
             "    <TRACK TrackID=\"{}\" Name=\"{}\" Artist=\"\" TotalTime=\"{}\" \
-AverageBpm=\"{:.2}\" Tonality=\"{}\" Location=\"file://localhost{}\">",
+AverageBpm=\"{:.2}\" Tonality=\"{}\" Location=\"{}\">",
             tid + 1,
             xml_attr(&t.title()),
             t.analysis.duration.round() as i64,
             t.analysis.bpm,
-            xml_attr(&key_display(t)),
-            xml_attr(&t.path),
+            xml_attr(&tonality),
+            xml_attr(url),
         );
-        let _ = writeln!(
-            x,
-            "      <TEMPO Inizio=\"0.000000\" Bpm=\"{:.2}\" Metro=\"4/4\" Battito=\"1\" />",
-            t.analysis.bpm
-        );
-        for (num, c) in t.cues.iter().enumerate() {
+        let anchor = if engine {
+            t.analysis.downbeats.iter().copied()
+                .find(|time| time.is_finite() && *time >= 0.0 && *time <= t.analysis.duration)
+        } else { Some(0.0) };
+        if let Some(anchor) = anchor.filter(|_| t.analysis.bpm.is_finite() && t.analysis.bpm > 0.0) {
+            let _ = writeln!(
+                x,
+                "      <TEMPO Inizio=\"{anchor:.6}\" Bpm=\"{:.2}\" Metro=\"4/4\" Battito=\"1\" />",
+                t.analysis.bpm,
+            );
+        }
+        let max_cues = if engine { 8 } else { usize::MAX };
+        let cues = t.cues.iter().filter(|c| !engine ||
+            (c.time.is_finite() && c.time >= 0.0 && c.time < t.analysis.duration));
+        for (num, c) in cues.take(max_cues).enumerate() {
             let (r, g, b) = hex_to_rgb(&c.color);
             let _ = writeln!(
                 x,
                 "      <POSITION_MARK Name=\"{}\" Type=\"0\" Start=\"{:.3}\" Num=\"{}\" \
 Red=\"{}\" Green=\"{}\" Blue=\"{}\" />",
-                xml_attr(&c.name),
-                c.time,
-                num,
-                r,
-                g,
-                b
+                xml_attr(&c.name), c.time, num, r, g, b
             );
         }
         x.push_str("    </TRACK>\n");
@@ -220,14 +287,16 @@ Red=\"{}\" Green=\"{}\" Blue=\"{}\" />",
     x.push_str("  </COLLECTION>\n");
     x.push_str("  <PLAYLISTS>\n");
     x.push_str("    <NODE Type=\"0\" Name=\"ROOT\" Count=\"1\">\n");
+    let name = if engine { "CueIt for Engine DJ" } else { "CueIt" };
     let _ = writeln!(
         x,
-        "      <NODE Name=\"CueIt\" Type=\"1\" KeyType=\"0\" Entries=\"{}\" />",
+        "      <NODE Name=\"{name}\" Type=\"1\" KeyType=\"0\" Entries=\"{}\">",
         tracks.len()
     );
-    x.push_str("    </NODE>\n");
-    x.push_str("  </PLAYLISTS>\n");
-    x.push_str("</DJ_PLAYLISTS>\n");
+    for id in 1..=tracks.len() {
+        let _ = writeln!(x, "        <TRACK Key=\"{id}\" />");
+    }
+    x.push_str("      </NODE>\n    </NODE>\n  </PLAYLISTS>\n</DJ_PLAYLISTS>\n");
     x
 }
 
@@ -629,6 +698,41 @@ mod tests {
         assert!(s.starts_with("file,title,bpm,key,camelot,duration\r\n"));
         assert!(s.contains("cue,name,time_seconds,color\r\n0,Intro,0.000,#1DB954\r\n"));
         std::fs::remove_file(&out).ok();
+    }
+
+    #[test]
+    fn engine_dj_includes_a_linked_playlist_key_grid_and_valid_hardware_cues() {
+        let dir = std::env::temp_dir().join(format!(
+            "cueit-engine-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let audio = dir.join("Ä & #100%.aiff");
+        std::fs::write(&audio, b"fixture").unwrap();
+        let mut t = track();
+        t.path = audio.to_str().unwrap().into();
+        t.analysis.downbeats = vec![f64::NAN, 1.25, 3.125];
+        t.cues = vec![Cue::new("Not finite", f64::NAN, "#000000")];
+        t.cues.extend((0..10).map(|i| Cue::new("Drop & build", 7.5 + f64::from(i), "bad color")));
+        let out = dir.join("cueit-engine-dj.xml");
+        export_engine_dj(&[t.clone(), t.clone()], &out).unwrap();
+        let xml = std::fs::read_to_string(&out).unwrap();
+        assert!(xml.contains("Name=\"CueIt for Engine DJ\" Type=\"1\" KeyType=\"0\" Entries=\"2\""));
+        assert!(xml.contains("<TRACK Key=\"1\" />"));
+        assert!(xml.contains("<TRACK Key=\"2\" />"));
+        assert!(xml.contains("Tonality=\"Am\""));
+        assert!(xml.contains("Inizio=\"1.250000\" Bpm=\"128.00\""));
+        assert!(xml.contains("/%C3%84%20%26%20%23100%25.aiff"));
+        assert!(xml.contains("Name=\"Drop &amp; build\" Type=\"0\" Start=\"7.500\" Num=\"0\""));
+        assert_eq!(xml.matches("<POSITION_MARK").count(), 16);
+        assert!(xml.contains("Num=\"7\""));
+        assert!(!xml.contains("Not finite"));
+        assert_eq!(std::fs::read(audio).unwrap(), b"fixture");
+        t.path = dir.join("missing.aiff").to_str().unwrap().into();
+        assert_eq!(export_engine_dj(&[t], &out).unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), xml);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

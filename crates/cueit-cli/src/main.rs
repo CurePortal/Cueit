@@ -23,6 +23,7 @@ enum Export {
     Json,
     Csv,
     Rekordbox,
+    EngineDj,
     Traktor,
     Mixxx,
     Serato,
@@ -227,9 +228,25 @@ fn cmd_analyze(
 
     if matches!(export, Export::None) || tracks.is_empty() {
         eprintln!("\ndone: {} analysed, {} failed.", tracks.len(), errors.len());
-        return std::process::ExitCode::SUCCESS;
+        return if matches!(export, Export::EngineDj) {
+            std::process::ExitCode::FAILURE
+        } else {
+            std::process::ExitCode::SUCCESS
+        };
     }
 
+    if matches!(export, Export::EngineDj) {
+        return match exporters::export_engine_dj(&tracks, Path::new(&out).join("cueit-engine-dj.xml")) {
+            Ok(path) => {
+                println!("wrote {path}");
+                std::process::ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("Engine DJ export failed: {error}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
     write_exports(export, &tracks, &out, &mixxx_db);
     std::process::ExitCode::SUCCESS
 }
