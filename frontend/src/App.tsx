@@ -1,3 +1,4 @@
+/// <reference types="vite/client" />
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type * as React from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -903,6 +904,7 @@ export default function App() {
         <label>
           Export
           <select value={exportFormat} onChange={(e) => setExportFormat(e.target.value)}>
+            {import.meta.env.MODE !== "web" && <option value="engine-dj">Engine DJ (rekordbox XML import)</option>}
             <option value="rekordbox">Rekordbox XML</option>
             <option value="traktor">Traktor NML</option>
             <option value="mixxx">Mixxx database</option>

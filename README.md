@@ -154,3 +154,18 @@ being tuned against labelled tracks.
 ## License
 
 MIT. Bundled/optional models: Beat This! and S-KEY are MIT.
+
+
+## Engine DJ export
+
+On CueIt Desktop select **Engine DJ (rekordbox XML import)**, choose an output directory, and click **Export all**. With the CLI:
+
+```sh
+cueit analyze /path/to/music --export engine-dj --out ./exports
+```
+
+Both write `cueit-engine-dj.xml` with a **CueIt for Engine DJ** playlist, up to eight hot cues per track, musical-key metadata, and a constant-tempo 4/4 grid anchored to the first detected downbeat (omitted if no valid downbeat was detected).
+
+In Engine DJ Desktop, go to **Settings → Library**, enable **rekordbox**, and set **Cue/Loop Type** to **Hot Cues/Loops**. In the rekordbox collection pane, click **Update Rekordbox Library**, select the exported XML, then click **Import** next to **CueIt for Engine DJ**. Use Engine DJ's Sync Manager to export it to your device. See [Engine DJ's import instructions](https://support.enginedj.com/support/solutions/articles/69000798942-importieren-einer-rekordbox-sammlung-in-engine-dj-playlists-hot-cues-loops-beat-grid-).
+
+This uses Engine DJ's rekordbox XML importer; it does not edit your Engine database or audio files or produce a ready-to-play USB. Keep the referenced files at the same local paths during import. The browser build cannot resolve real local file paths, so this option is desktop/CLI only. Test a few tracks on a spare playlist or drive before importing a full collection. Check the first downbeat, key and hot-cue placement in Engine DJ; reanalysis in Engine DJ may replace key/tempo information. Variable-tempo grids are not exported.

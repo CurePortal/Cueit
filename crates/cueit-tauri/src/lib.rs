@@ -149,6 +149,10 @@ fn export_tracks(
     std::fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
     let mut written = Vec::new();
     match format.as_str() {
+        "engine-dj" => {
+            let path = out_file.map(PathBuf::from).unwrap_or_else(|| out_dir.join("cueit-engine-dj.xml"));
+            written.push(exporters::export_engine_dj(&tracks, &path).map_err(|e| e.to_string())?);
+        }
         "rekordbox" => {
             let path = out_file.map(PathBuf::from).unwrap_or_else(|| out_dir.join("rekordbox.xml"));
             written.push(exporters::export_rekordbox(&tracks, &path).map_err(|e| e.to_string())?);
